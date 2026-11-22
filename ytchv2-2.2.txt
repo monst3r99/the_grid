@@ -1,0 +1,197 @@
+// ==UserScript==
+// @name         ytchv2
+// @namespace    http://tampermonkey.net/
+// @version      2.2
+// @description  Six-column grid for YouTube channel Videos, Shorts, Live, Playlists, and For you sections
+// @author       You
+// @match        https://www.youtube.com/*
+// @grant        GM_addStyle
+// @run-at       document-start
+// ==/UserScript==
+
+(function() {
+    'use strict';
+
+    let lastUrl = '';
+
+    function isChannelPage() {
+        // Channel Home (including For you), Videos, Shorts, Live, and Playlists tabs.
+        return /^\/(?:@[^/]+|(?:channel|c|user)\/[^/]+)(?:\/(?:featured|videos|shorts|streams|live|playlists))?\/?$/.test(location.pathname);
+    }
+
+    function update() {
+        document.documentElement.classList.toggle('ytchv2-channel', isChannelPage());
+    }
+
+    const obs = new MutationObserver(() => {
+        if (location.href !== lastUrl) { lastUrl = location.href; update(); }
+    });
+
+    window.addEventListener('yt-navigate-finish', update);
+
+    function init() {
+        if (!document.body) { requestAnimationFrame(init); return; }
+        obs.observe(document.body, { childList: true, subtree: true });
+        update();
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', init);
+    } else {
+        init();
+    }
+
+    // Drop page-subtype="channels" — it can lag on initial load for /@handle pages
+    const V = `.ytchv2-channel ytd-browse`;
+
+    const style = document.createElement('style');
+    style.textContent = `
+        /* Full-width containers */
+        ${V} ytd-rich-grid-renderer,
+        ${V} #primary,
+        ${V} ytd-two-column-browse-results-renderer {
+            width: 100% !important;
+            max-width: 100% !important;
+        }
+
+        ${V} ytd-rich-grid-renderer {
+            --ytd-rich-grid-items-per-row: 6 !important;
+            --ytd-rich-grid-slim-items-per-row: 6 !important;
+        }
+
+        /* Flatten rows */
+        ${V} ytd-rich-grid-row,
+        ${V} ytd-rich-grid-row #contents {
+            display: contents !important;
+        }
+
+        /* Grid */
+        ${V} div#contents.ytd-rich-grid-renderer,
+        ${V} ytd-rich-grid-renderer > #contents {
+            display: grid !important;
+            grid-template-columns: repeat(6, minmax(0, 1fr)) !important;
+            gap: 12px !important;
+            padding: 16px !important;
+            box-sizing: border-box !important;
+            width: 100% !important;
+            max-width: 100% !important;
+        }
+
+        /* Channel Home / For you shelves use horizontal or expanded lists. */
+        ${V} ytd-horizontal-list-renderer #items:has(> ytd-grid-video-renderer),
+        ${V} ytd-horizontal-list-renderer #items:has(> ytd-rich-item-renderer),
+        ${V} ytd-horizontal-list-renderer #items:has(> yt-lockup-view-model),
+        ${V} ytd-expanded-shelf-contents-renderer #items:has(> ytd-video-renderer),
+        ${V} ytd-grid-renderer > #items:has(> ytd-grid-video-renderer),
+        ${V} ytd-grid-renderer > #items:has(> ytd-grid-playlist-renderer),
+        ${V} ytd-grid-renderer > #items:has(> yt-lockup-view-model),
+        ${V} ytd-horizontal-list-renderer #items:has(> ytd-grid-playlist-renderer) {
+            display: grid !important;
+            grid-template-columns: repeat(6, minmax(0, 1fr)) !important;
+            gap: 12px !important;
+            width: 100% !important;
+            max-width: 100% !important;
+            transform: none !important;
+        }
+
+        ${V} ytd-horizontal-list-renderer:has(ytd-grid-video-renderer) #scroll-container,
+        ${V} ytd-horizontal-list-renderer:has(ytd-rich-item-renderer) #scroll-container,
+        ${V} ytd-horizontal-list-renderer:has(yt-lockup-view-model) #scroll-container,
+        ${V} ytd-horizontal-list-renderer:has(ytd-grid-playlist-renderer) #scroll-container {
+            overflow: visible !important;
+        }
+
+        ${V} ytd-horizontal-list-renderer #items > ytd-grid-video-renderer,
+        ${V} ytd-horizontal-list-renderer #items > yt-lockup-view-model,
+        ${V} ytd-expanded-shelf-contents-renderer #items > ytd-video-renderer,
+        ${V} ytd-grid-renderer > #items > ytd-grid-video-renderer,
+        ${V} ytd-grid-renderer > #items > yt-lockup-view-model,
+        ${V} ytd-grid-playlist-renderer {
+            width: 100% !important;
+            min-width: 0 !important;
+            max-width: 100% !important;
+            margin: 0 !important;
+        }
+
+        /* Shorts shelves, featured sections, load-more spinner — span full width
+           so they aren't squished into one grid column (the v1.3 cropout bug) */
+        ${V} ytd-rich-section-renderer,
+        ${V} ytd-continuation-item-renderer {
+            grid-column: 1 / -1 !important;
+            width: 100% !important;
+        }
+
+        /* Items */
+        ${V} ytd-rich-item-renderer,
+        ${V} ytd-rich-item-renderer[items-per-row] {
+            width: 100% !important;
+            max-width: 100% !important;
+            min-width: 0 !important;
+            margin: 0 !important;
+        }
+
+        ${V} ytd-rich-grid-media,
+        ${V} #dismissible.ytd-rich-grid-media {
+            width: 100% !important;
+        }
+
+        /* Thumbnails */
+        ${V} #thumbnail.ytd-rich-grid-media,
+        ${V} ytd-thumbnail,
+        ${V} ytd-thumbnail #thumbnail,
+        ${V} ytd-thumbnail yt-image,
+        ${V} yt-image,
+        ${V} yt-image img {
+            border-radius: 0 !important;
+        }
+
+        ${V} #thumbnail.ytd-rich-grid-media {
+            width: 100% !important;
+            height: auto !important;
+            aspect-ratio: 16/9 !important;
+        }
+
+        ${V} yt-image,
+        ${V} yt-image img {
+            width: 100% !important;
+            height: auto !important;
+            aspect-ratio: 16/9 !important;
+            object-fit: cover !important;
+        }
+
+        /* Titles */
+        ${V} #video-title.ytd-rich-grid-media,
+        ${V} #video-title-link yt-formatted-string,
+        ${V} yt-formatted-string#video-title {
+            font-size: 14px !important;
+            line-height: 1.4em !important;
+            max-height: 4.2em !important;
+            -webkit-line-clamp: 3 !important;
+            display: -webkit-box !important;
+            -webkit-box-orient: vertical !important;
+            overflow: hidden !important;
+            white-space: normal !important;
+        }
+
+        ${V} #video-title-link.ytd-rich-grid-media,
+        ${V} h3.ytd-rich-grid-media {
+            max-height: none !important;
+            -webkit-line-clamp: unset !important;
+        }
+
+        /* Metadata */
+        ${V} #metadata-line,
+        ${V} #metadata-line span {
+            font-size: 13px !important;
+        }
+
+        ${V} #details.ytd-rich-grid-media {
+            padding-top: 8px !important;
+        }
+    `;
+
+    (document.head || document.documentElement).appendChild(style);
+})();
+
+
+

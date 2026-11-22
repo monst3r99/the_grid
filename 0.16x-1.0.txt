@@ -1,0 +1,85 @@
+// ==UserScript==
+// @name         0.16x
+// @namespace    http://tampermonkey.net/
+// @version      1.0
+// @description  \ for 0.16x speed, Q for 1x speed
+// @match        https://www.youtube.com/*
+// @match        https://*.youtube.com/*
+// ==/UserScript==
+
+(function() {
+    'use strict';
+
+    function getVideo() {
+        return document.querySelector('video');
+    }
+
+    function setSpeed(speed) {
+        const video = getVideo();
+        if (!video) return;
+        video.playbackRate = speed;
+        showNotification(`Speed: ${speed}x`);
+    }
+
+    function showNotification(message) {
+        const existing = document.getElementById('hotkey-notification');
+        if (existing) existing.remove();
+
+        const notification = document.createElement('div');
+        notification.id = 'hotkey-notification';
+        notification.textContent = message;
+        notification.style.cssText = `
+            position: fixed;
+            top: 80px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(0, 0, 0, 0.8);
+            color: white;
+            padding: 10px 20px;
+            border-radius: 5px;
+            font-size: 14px;
+            z-index: 999999;
+            pointer-events: none;
+        `;
+
+        document.body.appendChild(notification);
+
+        setTimeout(() => {
+            notification.style.opacity = '0';
+            notification.style.transition = 'opacity 0.3s';
+            setTimeout(() => notification.remove(), 300);
+        }, 1000);
+    }
+
+    document.addEventListener('keydown', (e) => {
+        if (e.target.tagName === 'INPUT' ||
+            e.target.tagName === 'TEXTAREA' ||
+            e.target.isContentEditable) {
+            return;
+        }
+
+        if (e.key === '\\') {
+            e.preventDefault();
+            setSpeed(0.16);
+        } else if (e.key.toLowerCase() === 'q') {
+            e.preventDefault();
+            setSpeed(1);
+        } else if (e.key.toLowerCase() === 'w') {
+            e.preventDefault();
+            setSpeed(1.25);
+        } else if (e.key.toLowerCase() === 'e') {
+            e.preventDefault();
+            setSpeed(1.5);
+        } else if (e.key.toLowerCase() === 'r') {
+            e.preventDefault();
+            setSpeed(2);
+        } else if (e.key.toLowerCase() === 'a') {
+            e.preventDefault();
+            setSpeed(3);
+        } else if (e.key.toLowerCase() === 's') {
+            e.preventDefault();
+            setSpeed(4);
+
+        }
+    });
+})();

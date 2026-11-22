@@ -1,0 +1,496 @@
+// ==UserScript==
+// @name         YTV10
+// @namespace    http://tampermonkey.net/
+// @version      11.1
+// @description  YouTube watch page as three side-by-side scroll columns: player | comments | related. D (or the dot at the bottom right) toggles it.
+// @match        https://www.youtube.com/*
+// @grant        GM_setValue
+// @grant        GM_getValue
+// @run-at       document-start
+// ==/UserScript==
+
+// How it works
+//   * #secondary (related videos, panels, chat) and #comments are moved into two columns appended
+//     to YouTube's #columns, and put back exactly where they came from on teardown.
+//   * All styling is one stylesheet scoped to those columns, so it only applies while they exist.
+//   * One MutationObserver drives everything: (re)build the columns, adopt late comments, shorten
+//     upload dates, strip the word from the comment count.
+//   * The layout is removed off /watch, in fullscreen, and while toggled off.
+
+(function () {
+    'use strict';
+
+    /* ================================ CONFIG ================================ */
+    const CFG = {
+        middleW: 250,           // comments column width
+        rightW: 270,            // related column width
+        gap: 10,
+        thumbW: 168,            // related thumbnail
+        thumbH: 94,
+        radius: 0,              // related thumbnail corner radius
+        titleFont: 13,          // related title
+        titleLine: 16,
+        titleLines: 3,
+        metaFont: 11,           // channel / views / date
+        metaLine: 14,
+        commentFont: 12.5,
+        commentLine: 16,
+        avatarMain: 22,         // comment avatars
+        avatarReply: 16,
+        panelMaxVH: 50,         // transcript / chapters panel height cap
+        shortDates: true,       // "19 hours ago" -> "19h"
+        hideAvatars: true,      // channel avatars on related cards
+        hideMetaBadges: true,   // "New" / "4K" chips in a card's text (thumbnail badges stay)
+        hideChips: false,       // related-videos filter chips
+    };
+
+    const MID = 'yt3-middle', RIGHT = 'yt3-right', TOGGLE = 'yt3-toggle';
+    const STORE_KEY = 'yt3_layout_enabled';
+    const byId = id => document.getElementById(id);
+
+    // YouTube ships the same component classes in BEM (yt-lockup-view-model__content-image) or
+    // camelCase (ytLockupViewModelContentImage) depending on the build, so match both.
+    function yt(bem) {
+        const camel = bem.split(/[-_]+/).map((w, i) => (i ? w[0].toUpperCase() + w.slice(1) : w)).join('');
+        return `:is(.${bem}, .${camel})`;
+    }
+
+    /* ================================ STYLES ================================ */
+    function stylesheet() {
+        const { middleW: M, rightW: R, gap, thumbW: TW, thumbH: TH, radius: RAD,
+                titleFont: TF, titleLine: TL, titleLines: TN, metaFont: MF, metaLine: ML,
+                commentFont: CF, commentLine: CL, avatarMain: AM, avatarReply: AR, panelMaxVH: PV } = CFG;
+        const SW = Math.round(TH * 9 / 16);   // Shorts keep a 9:16 frame
+        const thumb = yt('yt-lockup-view-model__content-image');
+        const title = yt('yt-lockup-metadata-view-model__title');
+        const row = yt('yt-content-metadata-view-model__metadata-row');
+        const text = yt('yt-content-metadata-view-model__metadata-text');
+        const delimiter = yt('yt-content-metadata-view-model__delimiter');
+        const badge = yt('yt-content-metadata-view-model__icon');           // verified tick etc.
+        const icon = yt('yt-content-metadata-view-model__leading-icon');    // play glyph before the view count
+        const menu = yt('yt-lockup-metadata-view-model__menu-button');
+        const menuIcon = yt('yt-spec-button-shape-next__icon');
+        // YouTube sizes its sidebar components from these; pinned so they fit the column.
+        const sidebarVars = `--ytd-watch-flexy-sidebar-width: ${R}px; --ytd-watch-flexy-sidebar-min-width: ${R}px;
+            --ytd-watch-flexy-sidebar-max-width: ${R}px; --ytd-watch-flexy-panel-max-height: ${PV}vh;`;
+
+        return `
+/* ================================ COLUMNS ================================ */
+ytd-watch-flexy #columns:has(> #yt3-right) {
+    display: flex !important; flex-direction: row !important; gap: ${gap}px !important; width: 100% !important;
+    ${sidebarVars}
+}
+ytd-watch-flexy #columns:has(> #yt3-right) > #primary { flex: 1 1 0% !important; min-width: 0 !important; }
+#yt3-middle, #yt3-right {
+    flex: 0 0 auto; box-sizing: border-box; max-height: 100vh; overflow: hidden auto;
+    scrollbar-width: thin; scrollbar-color: var(--yt-spec-icon-disabled, #888) transparent;
+}
+#yt3-middle { width: ${M}px; }
+#yt3-middle:not(:has(#comments)) { width: 0; }   /* comments turned off on this video */
+/* The related column keeps the wheel to itself at either end instead of scrolling the page.
+   The transform makes it the containing block for YouTube's fixed-position children. */
+#yt3-right { width: ${R}px; overscroll-behavior: contain; transform: translate(0); }
+#yt3-middle *, #yt3-right * { box-sizing: border-box !important; min-width: 0 !important; }
+
+/* ================================ COMMENTS ================================ */
+#yt3-middle #comments { width: 100% !important; max-width: ${M}px !important; margin: 0 !important; padding: 0 4px !important; overflow: visible !important; }
+#yt3-middle #comments #contents { width: 100% !important; max-width: 100% !important; overflow: hidden !important; }
+#yt3-middle :is(ytd-comments #header, ytd-comments-header-renderer) { width: 100% !important; max-width: 100% !important; padding: 4px 0 !important; overflow: visible !important; }
+#yt3-middle ytd-comments-header-renderer #title { font-size: 13px !important; line-height: 18px !important; white-space: nowrap !important; overflow: visible !important; min-width: fit-content !important; }
+#yt3-middle ytd-comments-header-renderer :is(#title yt-formatted-string, #count) { overflow: visible !important; text-overflow: unset !important; min-width: fit-content !important; }
+/* The count shows once "Comments" has been stripped from it, so the word never flashes. */
+#yt3-middle ytd-comments-header-renderer #count:not(.yt3-ready) { opacity: 0 !important; }
+#yt3-middle :is(#simple-box, yt-sort-filter-sub-menu-renderer, yt-chip-cloud-renderer) { max-width: 100% !important; overflow: hidden !important; }
+#yt3-middle ytd-comment-thread-renderer { width: 100% !important; max-width: 100% !important; padding: 4px 0 !important; }
+#yt3-middle ytd-comment-view-model { width: 100% !important; max-width: 100% !important; }
+#yt3-middle ytd-comment-view-model #body { display: flex !important; flex-direction: row !important; gap: 4px !important; width: 100% !important; max-width: 100% !important; }
+#yt3-middle ytd-comment-view-model #main { flex: 1 !important; width: 100% !important; max-width: 100% !important; overflow: hidden !important; }
+#yt3-middle #author-thumbnail, #yt3-middle #author-thumbnail * { width: ${AM}px !important; height: ${AM}px !important; }
+#yt3-middle #author-thumbnail { min-width: ${AM}px !important; flex-shrink: 0 !important; }
+#yt3-middle #replies #author-thumbnail, #yt3-middle #replies #author-thumbnail * { width: ${AR}px !important; height: ${AR}px !important; }
+#yt3-middle #replies #author-thumbnail { min-width: ${AR}px !important; }
+#yt3-middle #header-author { width: 100% !important; max-width: 100% !important; overflow: hidden !important; }
+#yt3-middle #author-text { max-width: 100% !important; overflow: hidden !important; text-overflow: ellipsis !important; white-space: nowrap !important; font-size: 12px !important; }
+#yt3-middle :is(#content, #content-text, #comment-content) {
+    width: 100% !important; max-width: 100% !important; overflow: hidden !important;
+    white-space: normal !important; word-break: break-word !important; overflow-wrap: break-word !important;
+    font-size: ${CF}px !important; line-height: ${CL}px !important;
+}
+#yt3-middle #content-text { display: block !important; }
+#yt3-middle :is(ytd-expander, #expander, #expander-contents, #action-buttons, ytd-comment-engagement-bar, #engagement-toolbar,
+                #placeholder-area, ytd-comment-simplebox-renderer) { width: 100% !important; max-width: 100% !important; }
+#yt3-middle #toolbar { flex-wrap: wrap !important; max-width: 100% !important; }
+#yt3-middle #toolbar :is(button, ytd-toggle-button-renderer, yt-button-shape) { max-width: 100% !important; overflow: visible !important; }
+#yt3-middle :is(ytd-channel-name, ytd-button-renderer) { max-width: 100% !important; overflow: hidden !important; }
+#yt3-middle :is(#published-time-text, #vote-count-middle) { font-size: 11px !important; }
+#yt3-middle #replies {
+    width: 100% !important; max-width: 100% !important; margin: 2px 0 0 !important; padding-left: 6px !important;
+    border-left: 2px solid var(--yt-spec-10-percent-layer, #383838) !important;
+}
+#yt3-middle #replies :is(ytd-comment-replies-renderer, #expander, #expander-contents, #contents, #loaded-replies,
+                         ytd-comment-view-model, #body, #main, #comment-content) {
+    width: 100% !important; max-width: 100% !important; margin: 0 !important;
+    padding-left: 0 !important; padding-inline-start: 0 !important;
+}
+
+/* ================================ RELATED ================================ */
+#yt3-right :is(#secondary, #secondary-inner, #related, ytd-watch-next-secondary-results-renderer) {
+    display: block !important; width: 100% !important; max-width: 100% !important; margin: 0 !important; padding: 0 !important;
+    ${sidebarVars}
+}
+#yt3-right #related :is(#items, #contents) { display: flex !important; flex-direction: column !important; width: 100% !important; gap: 0 !important; }
+
+/* ---- Video card: thumbnail on the left, text beside it ---- */
+#yt3-right yt-lockup-view-model { display: block !important; width: 100% !important; max-width: 100% !important; margin: 0 0 2px !important; padding: 0 !important; overflow: hidden !important; }
+#yt3-right yt-lockup-view-model > div {
+    display: flex !important; flex-direction: row !important; align-items: flex-start !important; gap: 4px !important;
+    width: 100% !important; max-width: 100% !important; height: auto !important;
+}
+/* YouTube pads the right of the thumbnail link to space it from the text. With border-box that
+   padding would come out of the thumbnail itself, so it is dropped; the row gap does the spacing. */
+#yt3-right ${thumb} {
+    display: block !important; position: relative !important; flex: 0 0 auto !important; margin: 0 !important; padding: 0 !important; overflow: hidden !important;
+    width: ${TW}px !important; min-width: ${TW}px !important; max-width: ${TW}px !important;
+    height: ${TH}px !important; min-height: ${TH}px !important; max-height: ${TH}px !important;
+    border-radius: ${RAD}px !important;
+}
+#yt3-right ${thumb} :is(yt-thumbnail-view-model, yt-collection-thumbnail-view-model, yt-collections-stack) {
+    width: 100% !important; max-width: ${TW}px !important; max-height: ${TH}px !important; overflow: hidden !important;
+}
+/* The image fills whatever box it is in, so it scales with it instead of spilling past the right and bottom. */
+#yt3-right ${thumb} img { display: block !important; width: 100% !important; height: 100% !important; object-fit: cover !important; }
+/* The text side spans the card's full height and holds the 3-dot button, which then sits in the card's bottom right. */
+#yt3-right ${yt('yt-lockup-view-model__metadata')} {
+    flex: 1 1 auto !important; align-self: stretch !important; position: relative !important;
+    max-width: 100% !important; margin: 0 !important; padding: 0 !important; overflow: hidden !important;
+}
+#yt3-right yt-lockup-metadata-view-model { display: block !important; position: static !important; width: 100% !important; margin: 0 !important; padding: 0 !important; }
+#yt3-right yt-lockup-metadata-view-model h3 { margin: 0 0 1px !important; padding: 0 !important; }
+#yt3-right ${title} {
+    display: -webkit-box !important; -webkit-box-orient: vertical !important; -webkit-line-clamp: ${TN} !important;
+    overflow: hidden !important; white-space: normal !important; word-break: break-word !important;
+    max-height: ${TN * TL}px !important; font-size: ${TF}px !important; line-height: ${TL}px !important;
+}
+#yt3-right ${title} * { white-space: normal !important; font-size: ${TF}px !important; line-height: ${TL}px !important; }
+
+/* ---- Channel / views / age rows: one line each, the last one may wrap to two ---- */
+#yt3-right yt-content-metadata-view-model { display: block !important; width: 100% !important; margin: 0 !important; padding: 0 !important; }
+#yt3-right ${row} {
+    display: block !important; width: 100% !important; max-height: ${ML}px !important; overflow: hidden !important;
+    white-space: nowrap !important; text-overflow: ellipsis !important; font-size: ${MF}px !important; line-height: ${ML}px !important;
+}
+#yt3-right ${row} > :is(${text}, ${delimiter}) { display: inline !important; font-size: ${MF}px !important; line-height: ${ML}px !important; }
+#yt3-right ${row}:last-child { white-space: normal !important; max-height: ${2 * ML}px !important; }
+#yt3-right ${row} > :is(${badge}, ${icon}) {
+    display: inline-flex !important; vertical-align: -1px !important; width: ${MF}px !important; height: ${MF}px !important; padding: 0 !important;
+}
+#yt3-right ${row} > :is(${badge}, ${icon}) * { display: block !important; width: 100% !important; height: 100% !important; margin: 0 !important; padding: 0 !important; }
+#yt3-right ${row} > ${badge} { margin: 0 0 0 3px !important; }
+/* YouTube puts a play glyph in front of the view count. Moved between the count and the age it
+   becomes the divider: "13K > 4h". Only when the glyph has a count and an age after it. */
+#yt3-right ${row}:has(> ${icon}) { display: flex !important; flex-wrap: wrap !important; align-items: center !important; max-height: ${2 * ML}px !important; }
+#yt3-right ${row} > ${icon} { flex: 0 0 auto !important; margin: 0 4px !important; }
+#yt3-right ${row} > ${icon}:not(:nth-last-child(-n+2)) { order: 1 !important; }
+#yt3-right ${row} > ${icon} + * ~ * { order: 2 !important; }
+#yt3-right ${row}:has(> ${icon}) > ${delimiter} { display: none !important; }
+
+/* ---- Card extras ---- */
+/* YouTube's own 3-dot button, shown while the card is hovered. Keyboard focus only: YouTube hands
+   focus back to the button when its menu closes, which would otherwise pin the dots on screen. */
+#yt3-right ${menu} { opacity: 0 !important; transition: opacity .12s ease !important; }
+#yt3-right yt-lockup-view-model:is(:hover, :has(:focus-visible)) ${menu} { opacity: 1 !important; }
+/* Shrunk from YouTube's 40px. Its 16px side padding plus min-width: 0 above squeezed the icon box to
+   8px, pushing the dots off the circle's centre. */
+#yt3-right ${menu} { position: absolute !important; top: auto !important; right: 0 !important; bottom: 0 !important; width: 24px !important; height: 24px !important; }
+#yt3-right ${menu} :is(button-view-model, button) {
+    display: flex !important; align-items: center !important; justify-content: center !important;
+    width: 24px !important; height: 24px !important; padding: 0 !important; border-radius: 50% !important;
+}
+#yt3-right ${menu} ${menuIcon} { flex: none !important; width: 18px !important; height: 18px !important; margin: 0 !important; }
+#yt3-right ${menu} ${menuIcon} * { width: 100% !important; height: 100% !important; }
+${CFG.hideAvatars ? `#yt3-right yt-lockup-view-model :is(${yt('yt-lockup-metadata-view-model__avatar')}, yt-decorated-avatar-view-model, yt-avatar-shape) { display: none !important; }` : ''}
+${CFG.hideMetaBadges ? '#yt3-right yt-lockup-metadata-view-model :is(badge-shape, yt-badge-view-model) { display: none !important; }' : ''}
+#yt3-right badge-shape, #yt3-right badge-shape * { font-size: ${MF}px !important; }
+#yt3-right ${yt('yt-spec-touch-feedback-shape__fill')}, #yt3-right ${yt('yt-spec-touch-feedback-shape__stroke')} { display: none !important; }
+
+/* ---- Shorts and shelves, stacked into the column ---- */
+#yt3-right :is(ytd-reel-shelf-renderer, ytd-rich-shelf-renderer, ytd-shelf-renderer, yt-horizontal-list-renderer),
+#yt3-right :is(ytd-reel-shelf-renderer, ytd-rich-shelf-renderer) #contents,
+#yt3-right yt-horizontal-list-renderer #items {
+    display: flex !important; flex-direction: column !important; width: 100% !important; max-width: 100% !important; overflow-x: hidden !important;
+}
+#yt3-right :is(ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2) {
+    display: flex !important; flex-direction: row !important; gap: 4px !important; width: 100% !important; max-width: 100% !important;
+    margin: 0 0 2px !important; overflow: hidden !important;
+}
+#yt3-right :is(ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2) img {
+    width: ${SW}px !important; height: ${TH}px !important; object-fit: cover !important; border-radius: ${RAD}px !important;
+}
+
+/* ---- Ads, merch and chips clamped to the column ---- */
+#yt3-right :is(ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer, ad-slot-renderer, ytd-companion-slot-renderer,
+               ytd-action-companion-ad-renderer, ytd-merch-shelf-renderer, ytd-product-shelf-renderer) {
+    width: 100% !important; max-width: 100% !important; overflow: hidden !important;
+}
+${CFG.hideChips
+    ? '#yt3-right #related :is(yt-related-chip-cloud-renderer, yt-chip-cloud-renderer) { display: none !important; }'
+    : '#yt3-right :is(yt-chip-cloud-renderer, #chips-wrapper, #chips-content) { width: 100% !important; max-width: 100% !important; overflow-x: auto !important; }'}
+
+/* ---- Engagement panels (transcript, chapters, ...), capped so the video list stays reachable ---- */
+#yt3-right ytd-engagement-panel-section-list-renderer {
+    position: static !important; width: 100% !important; max-height: ${PV}vh !important; height: auto !important;
+    overflow: hidden auto !important; box-shadow: none !important; border-radius: 0 !important; transform: none !important;
+}
+#yt3-right :is(ytd-transcript-renderer, ytd-transcript-search-panel-renderer, ytd-transcript-segment-list-renderer,
+               ytd-transcript-segment-renderer, yt-transcript-segment-view-model, #transcript-scrollbox, #segments-container) {
+    width: 100% !important; max-width: 100% !important; overflow-x: hidden !important;
+}
+#yt3-right :is(ytd-transcript-segment-renderer, yt-transcript-segment-view-model) * {
+    max-width: 100% !important; white-space: normal !important; word-break: break-word !important; overflow-wrap: break-word !important;
+}
+#yt3-right ytd-engagement-panel-title-header-renderer { width: 100% !important; max-width: 100% !important; overflow: hidden !important; }
+#yt3-right ytd-engagement-panel-title-header-renderer #header { display: flex !important; flex-direction: row !important; align-items: center !important; width: 100% !important; overflow: hidden !important; }
+#yt3-right ytd-engagement-panel-title-header-renderer #title-text { flex: 1 1 0 !important; overflow: hidden !important; text-overflow: ellipsis !important; white-space: nowrap !important; }
+#yt3-right ytd-engagement-panel-title-header-renderer #action-buttons { flex-shrink: 0 !important; position: static !important; }
+
+/* ================================ TOGGLE ================================ */
+#yt3-toggle {
+    position: fixed !important; right: 20px !important; bottom: 140px !important; z-index: 999999 !important;
+    width: 12px !important; height: 12px !important; padding: 0 !important; border: none !important; border-radius: 50% !important;
+    background: #2a2a2a !important; box-shadow: 0 1px 3px rgba(0, 0, 0, .3) !important; cursor: pointer !important;
+}
+#yt3-toggle[aria-pressed="false"] { opacity: .5 !important; }
+`;
+    }
+
+    // Until they sit in our columns, related and comments stay invisible so they never flash in
+    // YouTube's own position. Moving them is what reveals them.
+    const EARLY_HIDE = 'ytd-watch-flexy #columns > #secondary, ytd-watch-flexy #below #comments { opacity: 0 !important; }';
+
+    /* ================================ TEXT ================================ */
+    // "19 hours ago", "19h ago", "19 ore fa" -> "19h"
+    const UNITS = {
+        mo: 'mo|months?|mes[ei]',
+        s: 's|seconds?|second[oi]',
+        m: 'm|mins?|minutes?|minut[oi]',
+        h: 'h|hours?|or[ae]',
+        d: 'd|days?|giorn[oi]',
+        w: 'w|weeks?|settiman[ae]',
+        y: 'y|years?|ann[oi]',
+    };
+    const UNIT_TESTS = Object.entries(UNITS).map(([unit, words]) => [unit, new RegExp(`^(?:${words})$`, 'i')]);
+    const DATE_RULES = [
+        [new RegExp(String.raw`(\d+)\s*(${Object.values(UNITS).join('|')})\s+(?:ago|fa)\b`, 'gi'),
+            (_, n, word) => n + UNIT_TESTS.find(([, test]) => test.test(word))[0]],
+        [/\b(?:streamed|premiered|updated)\s+/gi, ''],
+        [/\bjust now\b/gi, 'now'],
+        [/\bin diretta ora\b/gi, 'live'],
+    ];
+    const shortenDate = text => DATE_RULES.reduce((out, [re, to]) => out.replace(re, to), text);
+
+    // "1,234 Comments" -> "1,234", whatever the language. Only the header's count element is
+    // touched, so the comment box and the sort menu are never rewritten.
+    const COUNT_AND_WORD = /^\s*(\d[\d.,   ]*\s*[KMB]?)\s*\p{L}[\p{L}\s]*$/iu;
+    const WORD_ONLY = /^\s*\p{L}[\p{L}\s]*$/u;
+    const stripCount = text => {
+        const both = COUNT_AND_WORD.exec(text);
+        return both ? both[1].trim() : WORD_ONLY.test(text) ? '' : text;
+    };
+
+    function rewriteText(root, fn) {
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            const next = fn(node.nodeValue);
+            if (next !== node.nodeValue) node.nodeValue = next;
+        }
+    }
+
+    function fixText() {
+        const mid = byId(MID), right = byId(RIGHT);
+        if (mid) {
+            for (const count of mid.querySelectorAll('ytd-comments-header-renderer #count')) {
+                rewriteText(count, stripCount);
+                count.classList.add('yt3-ready');
+            }
+        }
+        if (right && CFG.shortDates) {
+            for (const meta of right.querySelectorAll('yt-content-metadata-view-model')) rewriteText(meta, shortenDate);
+        }
+    }
+
+    /* ================================ LAYOUT ================================ */
+    let enabled = GM_getValue(STORE_KEY, true);
+    let placements = [];                   // nodes we moved: { node, parent, next } for an exact restore
+    let scroll = { middle: 0, right: 0 };
+
+    function move(node, parent) {
+        if (!placements.some(p => p.node === node)) {
+            placements.push({ node, parent: node.parentNode, next: node.nextSibling });
+        }
+        parent.appendChild(node);
+    }
+
+    function column(id) {
+        const el = document.createElement('div');
+        el.id = id;
+        return el;
+    }
+
+    function saveScroll() {
+        const mid = byId(MID), right = byId(RIGHT);
+        if (mid && right) scroll = { middle: mid.scrollTop, right: right.scrollTop };
+    }
+
+    function restoreScroll() {
+        const mid = byId(MID), right = byId(RIGHT);
+        if (mid) mid.scrollTop = scroll.middle;
+        if (right) right.scrollTop = scroll.right;
+    }
+
+    // Idempotent: creates whatever is missing and adopts whatever is still in YouTube's spot.
+    // Returns false while the watch page markup is not there yet.
+    function build() {
+        const columns = document.querySelector('ytd-watch-flexy #columns');
+        const secondary = columns?.querySelector('#secondary');
+        if (!secondary) return false;
+
+        let mid = byId(MID), right = byId(RIGHT);
+        const fresh = right?.parentNode !== columns;
+        if (fresh) {
+            teardown();
+            mid = column(MID);
+            right = column(RIGHT);
+            columns.append(mid, right);
+        }
+        if (secondary.parentNode !== right) move(secondary, right);
+        // Optional: comments can be turned off, and they arrive after the rest of the page.
+        const comments = document.querySelector('ytd-watch-flexy #below #comments');
+        if (comments) move(comments, mid);
+
+        if (fresh) {
+            restoreScroll();
+            window.dispatchEvent(new Event('resize'));   // the player re-measures its column
+        }
+        return true;
+    }
+
+    function teardown() {
+        const mid = byId(MID), right = byId(RIGHT);
+        if (!mid && !right) return;
+        saveScroll();
+        for (const { node, parent, next } of placements.reverse()) {
+            if (parent.isConnected) parent.insertBefore(node, next?.parentNode === parent ? next : null);
+        }
+        placements = [];
+        mid?.remove();
+        right?.remove();
+        window.dispatchEvent(new Event('resize'));
+    }
+
+    /* ================================ LIFECYCLE ================================ */
+    let navigating = false, navTimer = 0, failTimer = 0, frame = 0;
+    let playlist = new URLSearchParams(location.search).get('list');
+
+    function setEarlyHide(on) {
+        const media = on ? 'all' : 'not all';
+        if (earlyHide.media !== media) earlyHide.media = media;
+    }
+
+    function sync() {
+        const fullscreen = !!document.fullscreenElement;
+        if (!enabled || fullscreen || location.pathname !== '/watch') {
+            teardown();
+            clearTimeout(failTimer);
+            failTimer = 0;
+            setEarlyHide(enabled && !fullscreen);
+        } else if (build()) {
+            clearTimeout(failTimer);
+            failTimer = 0;
+            setEarlyHide(true);
+        } else if (!failTimer) {
+            // Still no layout after 6s means YouTube changed its markup: show the page as it is
+            // rather than leave related and comments invisible.
+            failTimer = setTimeout(() => setEarlyHide(false), 6000);
+        }
+    }
+
+    function tick() {
+        // Mid-navigation the URL and the DOM disagree; acting then leaks the layout across pages.
+        if (navigating) return;
+        sync();
+        fixText();
+    }
+
+    // The player rewrites its clock, seek-bar tooltip and ad countdown constantly. None of that
+    // touches the columns, so changes made only inside a player never trigger a pass.
+    const inPlayer = ({ target }) => (target.closest ? target : target.parentElement)?.closest('.html5-video-player');
+
+    function schedule(records) {
+        if (records.every(inPlayer)) return;
+        if (!frame) frame = requestAnimationFrame(() => { frame = 0; tick(); });
+    }
+
+    function onNavigateStart() {
+        navigating = true;
+        saveScroll();
+        clearTimeout(navTimer);
+        navTimer = setTimeout(onNavigateFinish, 4000);   // never stay paused if "finish" goes missing
+    }
+
+    function onNavigateFinish() {
+        navigating = false;
+        clearTimeout(navTimer);
+        // Stepping through a playlist keeps the related column where it was; anything else starts at the top.
+        const list = new URLSearchParams(location.search).get('list');
+        scroll = { middle: 0, right: list && list === playlist ? scroll.right : 0 };
+        playlist = list;
+        tick();
+        restoreScroll();
+    }
+
+    function toggle() {
+        enabled = !enabled;
+        GM_setValue(STORE_KEY, enabled);
+        byId(TOGGLE)?.setAttribute('aria-pressed', String(enabled));
+        tick();
+    }
+
+    function onKey(e) {
+        if (e.key?.toLowerCase() !== 'd' || e.ctrlKey || e.metaKey || e.altKey) return;   // Ctrl+D still bookmarks
+        const target = e.composedPath()[0];
+        if (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
+        e.preventDefault();
+        toggle();
+    }
+
+    /* ================================ BOOT ================================ */
+    function addStyle(css) {
+        const style = document.createElement('style');
+        style.textContent = css;
+        (document.head || document.documentElement).appendChild(style);
+        return style;
+    }
+
+    addStyle(stylesheet());
+    const earlyHide = addStyle(EARLY_HIDE);
+    setEarlyHide(enabled);
+
+    document.addEventListener('yt-navigate-start', onNavigateStart);
+    document.addEventListener('yt-navigate-finish', onNavigateFinish);
+    document.addEventListener('fullscreenchange', tick);
+    document.addEventListener('keydown', onKey);
+
+    function start() {
+        const button = document.createElement('button');
+        button.id = TOGGLE;
+        button.title = 'Toggle layout (D)';
+        button.setAttribute('aria-pressed', String(enabled));
+        button.addEventListener('click', toggle);
+        document.body.appendChild(button);
+        new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true, characterData: true });
+        tick();
+    }
+
+    if (document.body) start();
+    else document.addEventListener('DOMContentLoaded', start, { once: true });
+})();

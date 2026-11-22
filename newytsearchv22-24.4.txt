@@ -1,0 +1,965 @@
+// ==UserScript==
+// @name         newytsearchv22
+// @namespace    http://tampermonkey.net/
+// @version      24.4
+// @description  Original v22 selectors and layout, reliable Shorts cards in the sidebar, Shorts play with sound on hover.
+// @author       You
+// @match        https://www.youtube.com/*
+// @grant        none
+// @run-at       document-start
+// ==/UserScript==
+
+(function () {
+    'use strict';
+    const DEBUG = false;
+    const log = (...args) => { if (DEBUG) console.log('[NYTS]', ...args); };
+
+    // ===================== CSS =====================
+    const css = document.createElement('style');
+    css.id = 'nyts-css';
+    css.textContent = `
+/* ---- TRANSITION FLASH GUARD ---- */
+body.nyts-hide #primary.ytd-two-column-search-results-renderer { opacity:0!important }
+body.nyts-show #primary.ytd-two-column-search-results-renderer { opacity:1!important; transition:opacity .25s ease!important }
+
+/* ---- LAYOUT: kill secondary, full-width primary ---- */
+body.nyts-grid #secondary.ytd-two-column-search-results-renderer,
+body.nyts-grid ytd-two-column-search-results-renderer #secondary { display:none!important; width:0!important }
+body.nyts-sb ytd-search { padding-right:330px!important }
+body.nyts-grid ytd-two-column-search-results-renderer { max-width:100%!important; margin:0!important; padding:0!important }
+body.nyts-grid #primary.ytd-two-column-search-results-renderer { max-width:100%!important; width:100%!important; margin:0!important; padding:0 8px!important }
+body.nyts-grid #container.ytd-two-column-search-results-renderer { max-width:100%!important }
+body.nyts-grid ytd-search-header-renderer { padding-right:0!important }
+
+/* ---- FLEX GRID CONTAINER ---- */
+body.nyts-grid ytd-section-list-renderer>#contents { display:flex!important; flex-wrap:wrap!important; gap:14px!important; padding:8px!important }
+body.nyts-grid ytd-section-list-renderer>#contents>:not(ytd-item-section-renderer):not(ytd-continuation-item-renderer) { display:none!important }
+body.nyts-grid ytd-item-section-renderer { display:contents!important }
+body.nyts-grid ytd-item-section-renderer>#contents { display:contents!important }
+body.nyts-grid ytd-item-section-renderer>#header { display:none!important }
+body.nyts-grid ytd-item-section-renderer>:not(#contents):not(#header) { display:none!important }
+body.nyts-grid ytd-continuation-item-renderer { flex-basis:100%!important; height:1px!important; overflow:hidden!important; margin:0!important; padding:0!important; opacity:0!important }
+
+/* ---- VIDEO CARDS (5 per row) ---- */
+body.nyts-grid ytd-video-renderer,
+body.nyts-grid ytd-video-renderer[bigger-thumbs-style],
+body.nyts-grid ytd-video-renderer[is-search],
+body.nyts-grid ytd-video-renderer[use-search-ui] {
+    display:flex!important; flex-direction:column!important;
+    width:calc(20% - 12px)!important; min-width:0!important; max-width:calc(20% - 12px)!important;
+    margin:0!important; padding:0!important; flex-shrink:0!important; flex-grow:0!important; overflow:hidden!important;
+}
+body.nyts-grid ytd-video-renderer #dismissible { display:flex!important; flex-direction:column!important; width:100%!important; max-width:100%!important }
+body.nyts-grid ytd-video-renderer ytd-thumbnail { width:100%!important; max-width:100%!important; min-width:0!important; --ytd-thumbnail-width:100%!important }
+body.nyts-grid ytd-video-renderer ytd-thumbnail #thumbnail { width:100%!important; max-width:100%!important }
+body.nyts-grid ytd-video-renderer ytd-thumbnail yt-image,
+body.nyts-grid ytd-video-renderer ytd-thumbnail img { width:100%!important; height:auto!important; aspect-ratio:16/9!important; object-fit:cover!important; border-radius:8px!important }
+body.nyts-grid ytd-video-renderer { --ytd-video-renderer-thumbnail-width:100%!important; --ytd-video-renderer-thumbnail-min-width:0!important }
+body.nyts-grid ytd-video-renderer .text-wrapper,
+body.nyts-grid ytd-video-renderer #meta { width:100%!important; max-width:100%!important; padding:6px 0 0 0!important; margin:0!important }
+body.nyts-grid ytd-video-renderer #video-title { font-size:13px!important; line-height:1.3!important; max-height:2.6em!important; -webkit-line-clamp:2!important; display:-webkit-box!important; -webkit-box-orient:vertical!important; overflow:hidden!important }
+body.nyts-grid ytd-video-renderer ytd-channel-name,
+body.nyts-grid ytd-video-renderer #metadata-line { font-size:11px!important }
+body.nyts-grid ytd-video-renderer #description-text,
+body.nyts-grid ytd-video-renderer #expanding-metadata,
+body.nyts-grid ytd-video-renderer .metadata-snippet-container,
+body.nyts-grid ytd-video-renderer #avatar-link,
+body.nyts-grid ytd-video-renderer ytd-channel-thumbnail,
+body.nyts-grid ytd-video-renderer #buttons,
+body.nyts-grid ytd-video-renderer [modern-buttons],
+body.nyts-grid ytd-video-renderer ytd-badge-supported-renderer { display:none!important }
+
+/* ---- CHANNEL CARDS ---- */
+body.nyts-grid .nyts-ch-card {
+    display:flex!important; flex-direction:column!important; align-items:center!important;
+    width:calc(20% - 12px)!important; min-width:0!important; max-width:calc(20% - 12px)!important;
+    margin:0!important; padding:12px 4px!important; flex-shrink:0!important; flex-grow:0!important;
+    text-decoration:none!important; color:#fff!important; overflow:hidden!important; box-sizing:border-box!important;
+}
+body.nyts-grid .nyts-ch-card:hover .nyts-ch-name { color:#3ea6ff!important }
+body.nyts-grid .nyts-ch-card img { width:80px!important; height:80px!important; border-radius:50%!important; object-fit:cover!important; background:#1a1a1a!important }
+body.nyts-grid .nyts-ch-card .nyts-ch-name { font-size:13px!important; font-weight:500!important; margin-top:8px!important; white-space:nowrap!important; overflow:hidden!important; text-overflow:ellipsis!important; width:100%!important; text-align:center!important; color:#fff!important }
+body.nyts-grid .nyts-ch-card .nyts-ch-meta { font-size:11px!important; color:#aaa!important; margin-top:2px!important; white-space:nowrap!important; overflow:hidden!important; text-overflow:ellipsis!important; width:100%!important; text-align:center!important }
+
+/* ---- PLAYLIST CARDS ---- */
+body.nyts-grid ytd-item-section-renderer #contents > yt-lockup-view-model:not([data-nyts-shelf]) {
+    display:flex!important; flex-direction:column!important;
+    width:calc(20% - 12px)!important; min-width:0!important; max-width:calc(20% - 12px)!important;
+    margin:0!important; padding:0!important; flex-shrink:0!important; flex-grow:0!important; overflow:hidden!important;
+}
+body.nyts-grid ytd-item-section-renderer #contents > yt-lockup-view-model:not([data-nyts-shelf]) * { max-width:100%!important }
+body.nyts-grid ytd-item-section-renderer #contents > yt-lockup-view-model:not([data-nyts-shelf]) yt-lockup-thumbnail-view-model { width:100%!important }
+body.nyts-grid ytd-item-section-renderer #contents > yt-lockup-view-model:not([data-nyts-shelf]) img {
+    width:100%!important; height:auto!important; aspect-ratio:16/9!important; object-fit:cover!important; border-radius:8px!important;
+}
+body.nyts-grid ytd-item-section-renderer #contents > yt-lockup-view-model:not([data-nyts-shelf]) yt-lockup-metadata-view-model { padding:6px 0 0 0!important; font-size:13px!important }
+body.nyts-grid ytd-item-section-renderer #contents > yt-lockup-view-model:not([data-nyts-shelf]) yt-lockup-view-model-wiz,
+body.nyts-grid ytd-item-section-renderer #contents > yt-lockup-view-model:not([data-nyts-shelf]) > div {
+    flex-direction:column!important; width:100%!important;
+}
+
+/* ---- JUNK HIDING ---- */
+body.nyts-grid ytd-item-section-renderer #contents > ytd-shelf-renderer,
+body.nyts-grid ytd-item-section-renderer #contents > ytd-ad-slot-renderer,
+body.nyts-grid ytd-item-section-renderer #contents > ytd-search-pyv-renderer,
+body.nyts-grid ytd-item-section-renderer #contents > ytd-promoted-sparkles-text-search-renderer,
+body.nyts-grid ytd-item-section-renderer #contents > ytd-horizontal-card-list-renderer,
+body.nyts-grid ytd-item-section-renderer #contents > ytd-search-refinement-card-renderer,
+body.nyts-grid ytd-item-section-renderer #contents > ytd-showing-results-for-renderer,
+body.nyts-grid ytd-item-section-renderer #contents > ytd-rich-section-renderer { display:none!important }
+body.nyts-grid grid-shelf-view-model.nyts-extracted { display:none!important }
+body.nyts-grid ytd-item-section-renderer ytd-video-renderer.nyts-moved { display:none!important }
+
+/* ---- SIDEBAR ---- */
+div#nyts-sb { font-family:var(--nyts-font,Roboto,Arial,sans-serif)!important; position:fixed!important; top:56px!important; right:0!important; width:320px!important; height:calc(100vh - 56px)!important; background:#0f0f0f!important; border-left:1px solid #333!important; z-index:9999!important; overflow-y:scroll!important; overflow-x:hidden!important; padding:12px!important; box-sizing:border-box!important; overscroll-behavior:contain!important; animation:nyts-slide .35s ease both!important }
+@keyframes nyts-slide { from{transform:translateX(100%);opacity:0} to{transform:translateX(0);opacity:1} }
+div#nyts-sb .nyts-hdr { display:flex!important; align-items:center!important; gap:8px!important; font-size:15px!important; font-weight:600!important; color:#fff!important; margin-bottom:12px!important; padding-bottom:10px!important; border-bottom:1px solid #333!important }
+div#nyts-sb .nyts-cnt { font-size:12px!important; color:#aaa!important; font-weight:400!important; margin-left:auto!important }
+div#nyts-sb .nyts-close { font-size:20px!important; color:#888!important; cursor:pointer!important; margin-left:8px!important; line-height:1!important; padding:2px 6px!important; border-radius:4px!important }
+div#nyts-sb .nyts-close:hover { color:#fff!important; background:#333!important }
+div#nyts-sb .nyts-grid { display:grid!important; grid-template-columns:repeat(2,minmax(0,1fr))!important; gap:10px!important }
+/* Cards copy YouTube's own Shorts tile: 2:3 rounded thumbnail, 16/22 title, 14/20 grey views, three-dot menu. */
+div#nyts-sb .nyts-card { position:relative!important; min-width:0!important; cursor:pointer!important; display:flex!important; flex-direction:column!important; color:#f1f1f1!important; text-decoration:none!important; animation:nyts-pop .25s ease both!important }
+@keyframes nyts-pop { from{opacity:0;transform:scale(.92) translateY(10px)} to{opacity:1;transform:scale(1) translateY(0)} }
+div#nyts-sb .nyts-card:visited { color:#f1f1f1!important }
+div#nyts-sb .nyts-card img { display:block!important; width:100%!important; aspect-ratio:2/3!important; object-fit:cover!important; border-radius:8px!important; background:#1a1a1a!important }
+div#nyts-sb .nyts-meta { position:relative!important; min-width:0!important; padding:8px 36px 0 0!important }
+div#nyts-sb .nyts-ct { font-size:16px!important; font-weight:var(--nyts-title-weight,500)!important; line-height:22px!important; color:#f1f1f1!important; overflow-wrap:anywhere!important; display:-webkit-box!important; -webkit-line-clamp:2!important; -webkit-box-orient:vertical!important; overflow:hidden!important }
+div#nyts-sb .nyts-cv { font-size:14px!important; line-height:20px!important; color:#aaa!important; overflow-wrap:anywhere!important }
+div#nyts-sb .nyts-menu { position:absolute!important; top:6px!important; right:-4px!important; width:36px!important; height:36px!important; border-radius:50%!important; display:flex!important; align-items:center!important; justify-content:center!important; color:#f1f1f1!important; cursor:pointer!important }
+div#nyts-sb .nyts-menu:hover { background:rgba(255,255,255,.1)!important }
+div#nyts-sb .nyts-menu svg { width:24px!important; height:24px!important; fill:currentColor!important; pointer-events:none!important }
+div#nyts-sb .nyts-pv { position:absolute!important; top:0!important; left:0!important; width:100%!important; aspect-ratio:2/3!important; border-radius:8px!important; overflow:hidden!important; background:#000!important }
+div#nyts-sb .nyts-pv, div#nyts-sb .nyts-pv * { pointer-events:none!important }
+div#nyts-sb .nyts-pv .html5-video-player { position:absolute!important; inset:0!important; width:100%!important; height:100%!important }
+div#nyts-sb .nyts-pv .html5-video-container { position:absolute!important; inset:0!important; width:100%!important; height:100%!important }
+div#nyts-sb .nyts-pv video { position:absolute!important; left:0!important; top:0!important; width:100%!important; height:100%!important; object-fit:cover!important }
+/* Player overlays that make no sense on a looping card: end-screen suggestion tiles, end cards, pause overlay. */
+div#nyts-sb .nyts-pv :is(.html5-endscreen, .ytp-endscreen-content, .videowall-endscreen, .ytp-videowall-still, .ytp-autonav-endscreen, .ytp-ce-element, .ytp-cards-teaser, .ytp-pause-overlay, .ytp-paid-content-overlay, .ytp-suggested-action) { display:none!important }
+body.nyts-pvboot ytd-video-preview { opacity:0!important; visibility:hidden!important }
+body.nyts-sb ytd-popup-container { z-index:2147483000!important }
+div#nyts-sb .nyts-load { text-align:center!important; padding:16px 0!important; color:#555!important; font-size:11px!important }
+`;
+    (document.head || document.documentElement).appendChild(css);
+
+    // ===================== STATE =====================
+    const ORIGIN = 'https://www.youtube.com';
+    const SHORTS_RE = /\/shorts\/([a-zA-Z0-9_-]+)/;
+    // A Short listed as an ordinary result (Shorts badge in place of a duration).
+    const SHORT_RESULT_LINK = 'ytd-video-renderer a#thumbnail[href*="/shorts/"]';
+    // Material "more_vert" glyph, the same three dots as YouTube's own menu button.
+    // Built with DOM calls: YouTube enforces Trusted Types, which rejects innerHTML.
+    const MORE_PATH = 'M12 16.5c.83 0 1.5.67 1.5 1.5s-.67 1.5-1.5 1.5-1.5-.67-1.5-1.5.67-1.5 1.5-1.5zm0-6c.83 0 1.5.67 1.5 1.5s-.67 1.5-1.5 1.5-1.5-.67-1.5-1.5.67-1.5 1.5-1.5zm0-6c.83 0 1.5.67 1.5 1.5s-.67 1.5-1.5 1.5-1.5-.67-1.5-1.5.67-1.5 1.5-1.5z';
+    function moreIcon() {
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('aria-hidden', 'true');
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        path.setAttribute('d', MORE_PATH);
+        svg.appendChild(path);
+        return svg;
+    }
+    const AVATAR_RETRIES = 15;          // process passes to wait for a channel avatar to hydrate
+    const FALLBACK_MS = 3000;           // safety-net pass for missed route events / late avatars
+    const SCROLL_COOLDOWN_MS = 3000;
+    const HOVER_PLAY = true;            // play the Short (with sound) in its card while hovered
+    const HOVER_DELAY_MS = 220;         // hover intent, so scrolling past cards loads nothing
+    const PLAY_TIMEOUT_MS = 5000;       // give up and fall back to stills if it has not started
+    const HOVER_FRAMES = true;          // fallback: flip through the Short's stills
+    const FRAME_MS = 700;
+    const FRAME_NAMES = ['oar1', 'oar2', 'oar3'];   // YouTube's three auto-generated stills
+    const OBSERVE_OPTS = {
+        childList: true, subtree: true, characterData: true,
+        attributes: true, attributeFilter: ['href', 'src', 'data-src'],
+    };
+
+    let sidebar = null, grid = null, cntEl = null;
+    let lastQuery = '', cardIndex = 0, sidebarClosed = false, active = false;
+    let rafPending = false, observer = null;
+    let searchRoot = null, generation = 0, navigating = false, lastScroll = 0;
+    let staleShelves = new WeakMap();
+    let staleRenderers = new WeakMap();   // result entry -> its Shorts href when navigation began
+    let channelRetries = new WeakMap();  // pending ytd-channel-renderer -> passes waited
+    const cards = new Map();             // short id -> sidebar card element
+    const replacedChannels = new Map();  // our channel card -> original ytd-channel-renderer
+
+    const isSearch = () => location.pathname.startsWith('/results');
+    const shortsId = href => SHORTS_RE.exec(href || '')?.[1] || '';
+    const shelfSignature = shelf => [...shelf.querySelectorAll('a[href*="/shorts/"]')]
+        .map(link => link.getAttribute('href') + '\n' + link.textContent).join('\0');
+
+    function visibleSearch() {
+        for (const node of document.querySelectorAll('ytd-search')) {
+            if (!node.hidden && !node.closest('[hidden]')) return node;
+        }
+        return null;
+    }
+
+    function textDiv(className, text) {
+        const el = document.createElement('div');
+        el.className = className;
+        el.textContent = text;
+        return el;
+    }
+
+    // ===================== NAVIGATION =====================
+    function beginNavigation() {
+        navigating = true;
+        staleShelves = new WeakMap();
+        staleRenderers = new WeakMap();
+        searchRoot?.querySelectorAll('grid-shelf-view-model').forEach(shelf => {
+            staleShelves.set(shelf, shelfSignature(shelf));
+        });
+        searchRoot?.querySelectorAll(SHORT_RESULT_LINK).forEach(link => {
+            staleRenderers.set(link.closest('ytd-video-renderer'), link.getAttribute('href'));
+        });
+        deactivate();
+    }
+
+    function finishNavigation() {
+        navigating = false;
+        scheduleProcess();
+    }
+
+    // ===================== SIDEBAR =====================
+    function triggerScroll() {
+        const now = Date.now();
+        if (now - lastScroll < SCROLL_COOLDOWN_MS) return;
+        lastScroll = now;
+        const s = document.scrollingElement || document.documentElement;
+        if (s.scrollHeight > s.clientHeight) s.scrollTop = s.scrollHeight - 10;
+    }
+
+    // ===================== HOVER PLAYBACK =====================
+    // Shorts get no preview of their own and YouTube's player refuses to load when
+    // embedded inside youtube.com. So borrow the player YouTube already uses for
+    // hover previews on regular results: load the Short into it, drop it over the
+    // card's image, and put it back when the pointer leaves. If that player cannot
+    // be had, flip through the Short's stills instead.
+    //
+    // The hover is one state machine. It is always in exactly one phase:
+    //   idle     no card hovered
+    //   intent   pointer on a card; waits HOVER_DELAY_MS, so scrolling past loads nothing
+    //   loading  waiting for YouTube's preview player
+    //   playing  the Short plays in the card, in the borrowed player
+    //   stills   fallback: flips through the Short's stills
+    //   held     pointer still on the card but nothing runs (its menu opened, or nothing
+    //            could play); starts again only once the pointer moves to another card
+    // Every change goes through hoverTo(), which first undoes everything the old phase set
+    // up (timer, borrowed player, flip), so none of those can outlive its phase. The phase
+    // is on the sidebar as data-nyts-hover, and window.nytsState() reports it.
+    const HOVER_NEXT = {
+        idle:    ['intent'],
+        intent:  ['idle', 'intent', 'loading', 'stills', 'held'],
+        loading: ['idle', 'intent', 'playing', 'stills', 'held'],
+        playing: ['idle', 'intent', 'stills', 'held'],
+        stills:  ['idle', 'intent', 'held'],
+        held:    ['idle', 'intent'],
+    };
+    const hover = {
+        phase: 'idle',
+        card: null,       // the hovered card (null only while idle)
+        timer: 0,         // intent: the hover-intent delay
+        seq: 0,           // bumped on every change; a player that arrives late for an old phase is ignored
+        playback: null,   // playing: the borrowed player and what to put back
+        flip: null,       // stills: the interval and the image to restore
+        log: [],          // the last 20 changes, for nytsState()
+    };
+    const stillUrl = (id, name) => 'https://i.ytimg.com/vi/' + id + '/' + name + '.jpg';
+    const previewPlayer = () => document.querySelector('ytd-video-preview .html5-video-player');
+
+    function savedVolume() {
+        try {
+            const volume = JSON.parse(JSON.parse(localStorage.getItem('yt-player-volume')).data).volume;
+            return volume >= 0 && volume <= 100 ? volume : null;
+        } catch { return null; }
+    }
+
+    // Whether the browser lets this page play sound. Chrome allows it after a click or
+    // keypress, but on sites you watch a lot, YouTube included, it allows it from the
+    // start, and the page's own videos play with sound before any click. A new
+    // AudioContext starts 'running' exactly when sound is allowed, so ask that rather
+    // than waiting for a click that may never come. Once allowed, it stays allowed.
+    let soundOk = false;
+    function soundAllowed() {
+        if (soundOk || navigator.userActivation?.hasBeenActive) return (soundOk = true);
+        try {
+            const ctx = new AudioContext();
+            soundOk = ctx.state === 'running';
+            ctx.close();
+        } catch { /* no Web Audio: wait for a click */ }
+        return soundOk;
+    }
+
+    // YouTube mutes its preview player through the player's own API, and the player
+    // keeps re-applying that to the <video>, so switching only video.muted does not
+    // stick. Go through the API, and set the element too.
+    function setSound(player, video, on) {
+        const volume = savedVolume();
+        try {
+            if (on) {
+                player.unMute();
+                if (volume !== null) player.setVolume(volume);
+            } else player.mute();
+        } catch { /* older player without the API: the element alone */ }
+        video.muted = !on;
+        if (on && volume !== null) video.volume = volume / 100;
+    }
+
+    function fireMouse(el, types, x, y) {
+        for (const type of types) {
+            const init = { bubbles: true, composed: true, clientX: x, clientY: y, view: window };
+            el.dispatchEvent(type.startsWith('pointer')
+                ? new PointerEvent(type, { ...init, pointerId: 1, pointerType: 'mouse', isPrimary: true })
+                : new MouseEvent(type, init));
+        }
+    }
+
+    // Thumbnails of ordinary videos that open YouTube's hover preview: the classic
+    // result entry and the newer lockup layout YouTube is rolling out.
+    const PREVIEW_TRIGGERS = [
+        'ytd-video-renderer:not(.nyts-moved) ytd-thumbnail',
+        'yt-lockup-view-model:not([data-nyts-shelf]):has(a[href*="/watch?v="]) yt-thumbnail-view-model',
+        'ytd-rich-item-renderer:has(a[href*="/watch?v="]) ytd-thumbnail',
+    ];
+    const PLAYER_WAIT_MS = 6000;   // the preview player can take a few seconds to appear
+
+    // How much of an element is on screen (0..1), below the masthead and left of the sidebar.
+    function onScreen(el) {
+        const r = el.getBoundingClientRect();
+        if (!r.width || !r.height) return -1;
+        const right = sidebar ? innerWidth - 330 : innerWidth;
+        const w = Math.min(r.right, right) - Math.max(r.left, 0);
+        const h = Math.min(r.bottom, innerHeight) - Math.max(r.top, 56);
+        return w > 0 && h > 0 ? (w * h) / (r.width * r.height) : 0;
+    }
+
+    // YouTube ignores hovers on thumbnails it cannot see, so try the most visible first.
+    function previewTriggers() {
+        const found = [];
+        for (const selector of PREVIEW_TRIGGERS) {
+            try {
+                for (const el of document.querySelectorAll(selector)) {
+                    if (el.closest('#nyts-sb, [hidden]')) continue;
+                    const seen = onScreen(el);
+                    if (seen >= 0) found.push({ el, seen });
+                }
+            } catch { /* :has() unsupported */ }
+        }
+        return found.sort((a, b) => b.seen - a.seen).slice(0, 3).map(item => item.el);
+    }
+
+    // YouTube creates its preview player on the first native hover, so if it does
+    // not exist yet, start (and at once cancel) one on a video thumbnail. One attempt
+    // at a time; every hover that comes in meanwhile waits for the same one.
+    let acquiring = null;
+    function acquirePlayer() {
+        const ready = previewPlayer();
+        if (ready) return Promise.resolve(ready);
+        if (!acquiring) acquiring = bootPlayer().finally(() => { acquiring = null; });
+        return acquiring;
+    }
+
+    async function bootPlayer() {
+        let player = null;
+        document.body.classList.add('nyts-pvboot');
+        try {
+            for (const thumb of previewTriggers()) {
+                const r = thumb.getBoundingClientRect();
+                fireMouse(thumb, ['pointerover', 'pointerenter', 'mouseover', 'mouseenter', 'pointermove', 'mousemove'],
+                    r.x + r.width / 2, r.y + r.height / 2);
+                for (let waited = 0; waited < PLAYER_WAIT_MS && !player; waited += 100) {
+                    await new Promise(resolve => setTimeout(resolve, 100));
+                    player = previewPlayer();
+                }
+                fireMouse(thumb, ['pointermove', 'mouseout', 'mouseleave', 'pointerleave', 'pointerout'], 2, 2);
+                if (player) break;
+            }
+        } finally {
+            setTimeout(() => document.body.classList.remove('nyts-pvboot'), 600);
+        }
+        log(player ? 'preview player ready' : 'no preview player');
+        return player;
+    }
+
+    // ----- the hover machine -----
+    const hoverFallback = () => (HOVER_FRAMES ? 'stills' : 'held');
+
+    // player: only for 'playing', the preview player that loading got
+    function hoverTo(phase, card = hover.card, player = null) {
+        const from = hover.phase;
+        if (phase === 'idle' && from === 'idle') return;
+        if (!HOVER_NEXT[from].includes(phase)) {
+            log('hover: no way from', from, 'to', phase);
+            return;
+        }
+        // Leave the old phase: undo whatever it set up. Each step is a no-op when
+        // there is nothing to undo, so it doesn't matter which phase that was.
+        clearTimeout(hover.timer);
+        hover.timer = 0;
+        hover.seq++;
+        releasePlayer();
+        stopFlip();
+
+        hover.phase = phase;
+        hover.card = phase === 'idle' ? null : card;
+        hover.log.push(Math.round(performance.now()) + ' ' + from + ' > ' + phase + (hover.card ? ' ' + hover.card.dataset.id : ''));
+        if (hover.log.length > 20) hover.log.shift();
+        if (sidebar) sidebar.dataset.nytsHover = phase;
+        log('hover:', from, '>', phase, hover.card?.dataset.id || '');
+
+        // Enter the new phase. Always last: entering may move straight on to another phase.
+        if (phase === 'intent') {
+            hover.timer = setTimeout(() => hoverTo(HOVER_PLAY ? 'loading' : hoverFallback()), HOVER_DELAY_MS);
+        } else if (phase === 'loading') {
+            loadPlayer(card, hover.seq);
+        } else if (phase === 'playing') {
+            if (!startPlayback(card, player)) hoverTo(hoverFallback());
+        } else if (phase === 'stills') {
+            startFlip(card);
+        }
+    }
+
+    async function loadPlayer(card, seq) {
+        let player = null;
+        try { player = await acquirePlayer(); } catch { /* treated as no player */ }
+        if (seq !== hover.seq) return;   // the hover moved on while the player was coming
+        if (!card.isConnected) { hoverTo('idle'); return; }
+        const usable = player && player.querySelector('video') && typeof player.loadVideoById === 'function';
+        if (usable) hoverTo('playing', card, player);
+        else hoverTo(hoverFallback());
+    }
+
+    // Puts the borrowed player back where YouTube keeps it.
+    function releasePlayer() {
+        const current = hover.playback;
+        if (!current) return;
+        hover.playback = null;
+        clearTimeout(current.guard);
+        const { player, video, wrap, home, next, cssText, onTime, onLoop } = current;
+        video.removeEventListener('volumechange', onTime);
+        video.removeEventListener('playing', onTime);
+        video.removeEventListener('timeupdate', onLoop);
+        video.removeEventListener('ended', onLoop);
+        try { player.stopVideo(); } catch { /* player already gone */ }
+        setSound(player, video, false);   // native previews start muted again, as they do in vanilla
+        player.style.cssText = cssText;
+        const parent = home.isConnected ? home : document.querySelector('ytd-video-preview ytd-player');
+        parent?.insertBefore(player, next?.parentNode === parent ? next : null);
+        wrap.remove();
+    }
+
+    // Entering 'playing': moves the player into the card and loads the Short.
+    // False when it can't; hoverTo then falls back, and leaving 'playing' puts the player back.
+    function startPlayback(card, player) {
+        const video = player?.querySelector('video');
+        if (!video || typeof player.loadVideoById !== 'function') return false;
+
+        const wrap = document.createElement('div');
+        wrap.className = 'nyts-pv';
+        const current = {
+            card, player, video, wrap, guard: 0, onTime: null, onLoop: null,
+            home: player.parentElement, next: player.nextSibling, cssText: player.style.cssText,
+        };
+        hover.playback = current;
+        card.appendChild(wrap);
+        wrap.appendChild(player);
+
+        // Unmute before loading, so the Short starts with its sound from the first frame.
+        const canSound = soundAllowed();
+        setSound(player, video, canSound);
+        try {
+            player.loadVideoById({ videoId: card.dataset.id });
+        } catch {
+            return false;
+        }
+
+        // Safety net: should anything mute it while it plays, unmute at once.
+        let fixes = 0;
+        current.onTime = () => {
+            if (!canSound || hover.playback !== current || fixes >= 20) return;
+            if (video.muted || player.isMuted?.()) {
+                fixes++;
+                setSound(player, video, true);
+            }
+        };
+        video.addEventListener('volumechange', current.onTime);
+        video.addEventListener('playing', current.onTime);
+
+        // Loop the Short. The player ignores video.loop and, once a video ends, shows
+        // its end screen of tiny suggestion thumbnails, so jump back to the start just
+        // before the end (and on 'ended', should a jump arrive too late).
+        current.onLoop = event => {
+            if (hover.playback !== current) return;
+            const end = video.duration;
+            if (event.type === 'ended' || (end > 1 && isFinite(end) && video.currentTime >= end - 0.35)) {
+                try {
+                    player.seekTo(0, true);
+                    player.playVideo();
+                } catch { video.currentTime = 0; video.play().catch(() => {}); }
+            }
+        };
+        video.addEventListener('timeupdate', current.onLoop);
+        video.addEventListener('ended', current.onLoop);
+
+        // Not playing after a few seconds (unavailable Short, ...): fall back to stills.
+        current.guard = setTimeout(() => {
+            if (hover.playback !== current || (!video.paused && video.currentTime >= 0.1)) return;
+            hoverTo(hoverFallback());
+        }, PLAY_TIMEOUT_MS);
+        return true;
+    }
+
+    function stopFlip() {
+        const flip = hover.flip;
+        if (!flip) return;
+        hover.flip = null;
+        clearInterval(flip.timer);
+        flip.img.src = flip.restore;
+    }
+
+    // Entering 'stills'.
+    function startFlip(card) {
+        const img = card.querySelector('img');
+        const id = card.dataset.id;
+        if (!img || !id) return;
+        const frames = [];   // URLs of the stills that exist, by position
+        FRAME_NAMES.forEach((name, i) => {
+            const probe = new Image();
+            probe.onload = () => { frames[i] = probe.src; };
+            probe.src = stillUrl(id, name);
+        });
+        let step = 1;   // the card starts on the middle still, so the first tick moves on
+        hover.flip = {
+            img,
+            restore: img.src,
+            timer: setInterval(() => {
+                const ready = frames.filter(Boolean);
+                if (ready.length > 1) img.src = ready[++step % ready.length];
+            }, FRAME_MS),
+        };
+    }
+
+    // ===================== THREE-DOT MENU =====================
+    // The card's menu button hands over to YouTube's own menu for the same Short, so
+    // queue / watch later / not interested / share behave exactly as on YouTube.
+    function nativeMenuButton(id) {
+        const link = document.querySelector('grid-shelf-view-model a[href*="/shorts/' + id + '"]');
+        const tile = link?.closest('ytm-shorts-lockup-view-model-v2, ytm-shorts-lockup-view-model, yt-lockup-view-model');
+        const fromShelf = tile?.querySelector('.shortsLockupViewModelHostOutsideMetadataMenu button')
+            || tile?.querySelector('button');
+        if (fromShelf) return fromShelf;
+        // A Short listed as an ordinary result has its menu in the result entry.
+        const entry = document.querySelector('ytd-video-renderer a#thumbnail[href*="/shorts/' + id + '"]')
+            ?.closest('ytd-video-renderer');
+        return entry?.querySelector('#menu button') || null;
+    }
+
+    // YouTube anchors its popup to the (hidden) native button; move it next to ours,
+    // and put it back to YouTube's own positioning as soon as it closes.
+    async function placeMenu(anchor) {
+        let popup = null;
+        for (let i = 0; i < 20 && !popup; i++) {
+            await new Promise(resolve => setTimeout(resolve, 50));
+            popup = [...document.querySelectorAll('ytd-popup-container tp-yt-iron-dropdown')]
+                .find(d => d.getAttribute('aria-hidden') !== 'true' && d.getBoundingClientRect().height > 0);
+        }
+        if (!popup || !anchor.isConnected) return;
+        const a = anchor.getBoundingClientRect(), p = popup.getBoundingClientRect();
+        const left = Math.max(8, Math.min(a.right - p.width, innerWidth - p.width - 8));
+        const below = a.bottom + 4;
+        const top = below + p.height > innerHeight - 8 ? Math.max(8, a.top - p.height - 4) : below;
+        const placed = [['position', 'fixed'], ['left', left + 'px'], ['top', top + 'px'], ['right', 'auto'], ['bottom', 'auto']];
+        for (const [prop, value] of placed) popup.style.setProperty(prop, value, 'important');
+        const watcher = new MutationObserver(() => {
+            const closed = !popup.isConnected || popup.getAttribute('aria-hidden') === 'true'
+                || popup.style.display === 'none' || popup.getBoundingClientRect().height === 0;
+            if (!closed) return;
+            watcher.disconnect();
+            for (const [prop] of placed) popup.style.removeProperty(prop);
+        });
+        watcher.observe(popup, { attributes: true, attributeFilter: ['aria-hidden', 'style', 'class'] });
+    }
+
+    function onMenuClick(event) {
+        const menu = event.target.closest?.('.nyts-menu');
+        if (!menu) return;
+        event.preventDefault();    // the card itself is a link
+        event.stopPropagation();
+        const card = menu.closest('.nyts-card');
+        const button = card && nativeMenuButton(card.dataset.id);
+        if (!button) return;
+        hoverTo('held');           // no preview left playing under the menu
+        button.click();
+        placeMenu(menu);
+    }
+
+    function removeSidebar() {
+        hoverTo('idle');
+        sidebar?.remove();
+        sidebar = grid = cntEl = null;
+        cards.clear();
+        document.body.classList.remove('nyts-sb');
+    }
+
+    function closeSidebar() {
+        sidebarClosed = true;
+        removeSidebar();
+    }
+
+    function ensureSidebar() {
+        if (sidebarClosed || sidebar) return;
+        sidebar = document.createElement('div');
+        sidebar.id = 'nyts-sb';
+        sidebar.dataset.nytsHover = hover.phase;
+        sidebar.addEventListener('scroll', event => {
+            const target = event.currentTarget;
+            if (target.scrollTop + target.clientHeight >= target.scrollHeight - 150) triggerScroll();
+        }, { passive: true });
+        const hdr = document.createElement('div'); hdr.className = 'nyts-hdr';
+        const lbl = document.createElement('span'); lbl.textContent = 'Shorts';
+        cntEl = document.createElement('span'); cntEl.className = 'nyts-cnt'; cntEl.textContent = '0';
+        const x = document.createElement('span'); x.className = 'nyts-close'; x.textContent = '\u00D7';
+        x.addEventListener('click', closeSidebar);
+        hdr.append(lbl, cntEl, x);
+        grid = document.createElement('div'); grid.className = 'nyts-grid';
+        grid.addEventListener('click', onMenuClick, true);
+        if (HOVER_PLAY || HOVER_FRAMES) {
+            grid.addEventListener('mouseover', event => {
+                const card = event.target.closest?.('.nyts-card') || null;
+                if (card === hover.card) return;
+                hoverTo(card ? 'intent' : 'idle', card);
+            });
+            grid.addEventListener('mouseleave', () => hoverTo('idle'));
+        }
+        sidebar.append(hdr, grid, textDiv('nyts-load', 'Scroll for more\u2026'));
+        // The sidebar sits on <body>, outside YouTube's own text styling, so copy the
+        // font YouTube uses for Shorts titles (or for the app, failing that).
+        const sample = document.querySelector('grid-shelf-view-model h3') || document.querySelector('ytd-app');
+        if (sample) {
+            const style = getComputedStyle(sample);
+            sidebar.style.setProperty('--nyts-font', style.fontFamily);
+            if (sample.tagName === 'H3') sidebar.style.setProperty('--nyts-title-weight', style.fontWeight);
+        }
+        document.body.appendChild(sidebar);
+        document.body.classList.add('nyts-sb');
+        // Get the preview player ready now, so the first hover plays straight away.
+        if (HOVER_PLAY) setTimeout(() => { if (sidebar) acquirePlayer(); }, 800);
+    }
+
+    function buildShortCard(id, title, views) {
+        const card = document.createElement('a');
+        card.className = 'nyts-card';
+        card.href = ORIGIN + '/shorts/' + id;
+        card.dataset.id = id;
+        card.draggable = false;
+        if (cardIndex < 20) card.style.animationDelay = (cardIndex * .04) + 's';
+        cardIndex++;
+        const img = document.createElement('img');
+        img.src = 'https://i.ytimg.com/vi/' + id + '/oar2.jpg';
+        img.loading = 'lazy';
+        img.draggable = false;
+        img.addEventListener('error', () => {
+            img.src = 'https://i.ytimg.com/vi/' + id + '/hqdefault.jpg';
+        }, { once: true });
+        card.appendChild(img);
+        const meta = document.createElement('div');
+        meta.className = 'nyts-meta';
+        if (title) meta.appendChild(textDiv('nyts-ct', title));
+        if (views) meta.appendChild(textDiv('nyts-cv', views));
+        const menu = document.createElement('span');
+        menu.className = 'nyts-menu';
+        menu.setAttribute('role', 'button');
+        menu.title = 'More actions';
+        menu.appendChild(moreIcon());
+        meta.appendChild(menu);
+        card.appendChild(meta);
+        return card;
+    }
+
+    // ===================== SHORTS EXTRACTION =====================
+    function lockupInfo(link) {
+        let title = '', views = '';
+        const lu = link.closest('ytm-shorts-lockup-view-model-v2, ytm-shorts-lockup-view-model, yt-lockup-view-model');
+        if (lu) {
+            title = lu.querySelector('h3')?.textContent?.trim() || '';
+            if (!title) {
+                const lt = link.textContent?.trim();
+                if (lt && lt.length > 1 && lt !== 'New') title = lt;
+            }
+            // Last matching span wins, so scan from the end and stop at the first hit.
+            const spans = lu.querySelectorAll('span');
+            for (let i = spans.length - 1; i >= 0; i--) {
+                const t = spans[i].textContent?.trim();
+                if (t && /views$/i.test(t)) { views = t; break; }
+            }
+        }
+        return { title, views };
+    }
+
+    // Tag lockups inside shelves so the playlist-card CSS leaves them alone.
+    function markShelfLockups(shelves) {
+        for (const shelf of shelves) {
+            for (const el of shelf.querySelectorAll('yt-lockup-view-model:not([data-nyts-shelf])')) {
+                el.setAttribute('data-nyts-shelf', '1');
+            }
+        }
+    }
+
+    // "66K views" for a result entry: the short count from the data plus the localized
+    // word from the full count, falling back to what the entry displays.
+    function resultViews(entry) {
+        const data = entry.data;
+        const full = data?.viewCountText?.simpleText || '';
+        const short = data?.shortViewCountText?.simpleText || '';
+        const word = full.replace(/^[\d.,\s]+/, '').trim();
+        if (short && word && word !== full) return short + ' ' + word;
+        return full || short || entry.querySelector('#metadata-line span')?.textContent?.trim() || '';
+    }
+
+    function extractShorts(shelves) {
+        if (sidebarClosed) return;
+        const currentIds = new Set();
+        const fresh = document.createDocumentFragment();
+        for (const shelf of shelves) {
+            // YouTube can fire navigation-finish before replacing the old shelf.
+            if (staleShelves.has(shelf)) {
+                if (staleShelves.get(shelf) === shelfSignature(shelf)) continue;
+                staleShelves.delete(shelf);
+            }
+            const links = shelf.querySelectorAll('a[href*="/shorts/"]');
+            for (const a of links) {
+                const id = shortsId(a.getAttribute('href') || a.href);
+                if (!id) continue;
+                currentIds.add(id);
+                if (cards.has(id)) continue;
+                const { title, views } = lockupInfo(a);
+                const card = buildShortCard(id, title, views);
+                cards.set(id, card);
+                fresh.appendChild(card);
+            }
+            if (links.length) shelf.classList.add('nyts-extracted');
+        }
+
+        // Shorts listed among the ordinary results: move them to the sidebar as well
+        // and hide the entry in the grid.
+        if (searchRoot) {
+            for (const link of searchRoot.querySelectorAll(SHORT_RESULT_LINK)) {
+                const entry = link.closest('ytd-video-renderer');
+                const href = link.getAttribute('href');
+                if (!entry || staleRenderers.get(entry) === href) continue;   // old results, not yet replaced
+                const id = shortsId(href);
+                if (!id) continue;
+                currentIds.add(id);
+                entry.classList.add('nyts-moved');
+                if (cards.has(id)) continue;
+                const card = buildShortCard(id, entry.querySelector('#video-title')?.textContent?.trim() || '', resultViews(entry));
+                cards.set(id, card);
+                fresh.appendChild(card);
+            }
+        }
+
+        // One insertion and one ensureSidebar per pass, not per card.
+        if (fresh.hasChildNodes()) {
+            const added = fresh.childNodes.length;
+            ensureSidebar();
+            grid.appendChild(fresh);
+            log('Shorts +' + added, 'total:', cards.size);
+        }
+        if (!grid) return;
+
+        // Mirror the current result DOM instead of accumulating prior searches.
+        // Every id in currentIds is in cards by now, so equal sizes mean nothing to drop.
+        if (cards.size !== currentIds.size) {
+            for (const [id, card] of cards) {
+                if (!currentIds.has(id)) {
+                    if (hover.card === card) hoverTo('idle');   // hands the player back first
+                    card.remove();
+                    cards.delete(id);
+                }
+            }
+        }
+        if (cards.size) {
+            const count = String(cards.size);
+            if (cntEl.textContent !== count) cntEl.textContent = count;
+        } else removeSidebar();
+    }
+
+    // ===================== CHANNEL CARDS =====================
+    function styleChannels() {
+        if (!searchRoot) return;
+        for (const el of searchRoot.querySelectorAll('ytd-channel-renderer:not([data-nyts-done])')) {
+            // Check yt-img-shadow[src] first — set before inner <img> hydrates
+            const imgShadow = el.querySelector('yt-img-shadow');
+            const imgEl = imgShadow?.querySelector('img');
+            const avatarSrc = imgShadow?.getAttribute('src')
+                           || imgShadow?.getAttribute('data-src')
+                           || imgEl?.getAttribute('src')
+                           || imgEl?.getAttribute('data-src')
+                           || imgEl?.src
+                           || '';
+
+            const nameEl = el.querySelector('#channel-title #text a')
+                        || el.querySelector('#channel-title a')
+                        || el.querySelector('#channel-title yt-formatted-string');
+            const name = nameEl?.textContent?.trim() || '';
+
+            // Nothing hydrated at all yet — skip entirely
+            if (!name && !avatarSrc) continue;
+
+            // Name found but avatar not hydrated yet — wait a few passes, then go without it
+            if (name && !avatarSrc) {
+                const waited = channelRetries.get(el) || 0;
+                if (waited < AVATAR_RETRIES) {
+                    channelRetries.set(el, waited + 1);
+                    continue;
+                }
+                log('styleChannels: gave up waiting for avatar on', name);
+            }
+
+            const href = el.querySelector('.channel-link')?.getAttribute('href')
+                      || nameEl?.closest('a')?.getAttribute('href') || '';
+            const subs = el.querySelector('#video-count')?.textContent?.trim() || '';
+            const handle = el.querySelector('#subscribers')?.textContent?.trim() || '';
+
+            el.setAttribute('data-nyts-done', '1');
+
+            const card = document.createElement('a');
+            card.className = 'nyts-ch-card';
+            card.href = href.startsWith('/') ? ORIGIN + href : href;
+            card.draggable = false;
+
+            if (avatarSrc) {
+                const im = document.createElement('img');
+                im.src = avatarSrc.startsWith('//') ? 'https:' + avatarSrc : avatarSrc;
+                im.draggable = false;
+                card.appendChild(im);
+            }
+            if (name) card.appendChild(textDiv('nyts-ch-name', name));
+            const metaText = [handle, subs].filter(Boolean).join(' \u00B7 ');
+            if (metaText) card.appendChild(textDiv('nyts-ch-meta', metaText));
+
+            replacedChannels.set(card, el);
+            el.replaceWith(card);
+        }
+    }
+
+    // ===================== PROCESS =====================
+    function process() {
+        if (!active) return;
+        try {
+            // One shelf query, shared by marking and extraction.
+            const shelves = searchRoot ? searchRoot.querySelectorAll('grid-shelf-view-model') : [];
+            markShelfLockups(shelves);
+            extractShorts(shelves);
+            styleChannels();
+            // Release old cards removed by YouTube during continuation updates.
+            for (const card of replacedChannels.keys()) {
+                if (!card.isConnected) replacedChannels.delete(card);
+            }
+        } finally {
+            // Our DOM writes must not schedule another processing pass.
+            observer.takeRecords();
+        }
+    }
+
+    // ===================== RAF THROTTLE =====================
+    function scheduleProcess() {
+        if (rafPending) return;
+        rafPending = true;
+        requestAnimationFrame(() => {
+            rafPending = false;
+            tick();
+        });
+    }
+
+    // ===================== LIFECYCLE =====================
+    function activate() {
+        deactivate();   // resets all per-search state
+        active = true;
+        searchRoot = visibleSearch();
+        lastQuery = location.search;
+        const currentGeneration = generation;
+        document.body.classList.add('nyts-grid', 'nyts-hide');
+        log('Activate, query:', lastQuery);
+        if (searchRoot?.isConnected) observer.observe(searchRoot, OBSERVE_OPTS);
+        process();
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+            if (!active || generation !== currentGeneration) return;
+            document.body.classList.remove('nyts-hide');
+            document.body.classList.add('nyts-show');
+        }));
+    }
+
+    function deactivate() {
+        if (!active) return;   // nothing was set up, so nothing to undo
+        active = false;
+        generation++;
+        observer.disconnect();
+        searchRoot = null;
+        removeSidebar();
+        document.body.classList.remove('nyts-grid', 'nyts-hide', 'nyts-show');
+        for (const el of document.querySelectorAll('[data-nyts-shelf], grid-shelf-view-model.nyts-extracted, .nyts-moved')) {
+            el.removeAttribute('data-nyts-shelf');
+            el.classList.remove('nyts-extracted', 'nyts-moved');
+        }
+        for (const [card, original] of replacedChannels) {
+            original.removeAttribute('data-nyts-done');
+            if (card.isConnected) card.replaceWith(original);
+        }
+        replacedChannels.clear();
+        channelRetries = new WeakMap();
+        lastQuery = '';
+        cardIndex = 0;
+        sidebarClosed = false;
+    }
+
+    // ===================== TICK =====================
+    function tick() {
+        if (navigating) return;
+        if (!isSearch()) { deactivate(); return; }
+        if (!active || location.search !== lastQuery || searchRoot !== visibleSearch()) { activate(); return; }
+        process();
+    }
+
+    // ===================== DEBUG =====================
+    // Every state the script keeps, by name, for the console or an assistant reading
+    // the page: nytsState(). The hover phase is also on #nyts-sb as data-nyts-hover.
+    window.nytsState = () => ({
+        version: '24.4',
+        page: navigating ? 'navigating' : active ? 'active' : 'off',
+        sidebar: sidebar ? 'shown' : sidebarClosed ? 'dismissed' : 'none',
+        hover: hover.phase,
+        card: hover.card?.dataset.id || null,
+        player: hover.playback ? 'in card' : previewPlayer() ? 'ready' : acquiring ? 'booting' : 'none',
+        sound: soundOk ? 'allowed' : 'not yet',
+        log: hover.log.slice(),
+    });
+
+    // ===================== BOOT =====================
+    function boot() {
+        observer = new MutationObserver(records => {
+            // A shelf can hydrate or gain more Shorts after its first extraction.
+            for (const record of records) {
+                const target = record.target.nodeType === Node.ELEMENT_NODE
+                    ? record.target : record.target.parentElement;
+                target?.closest('grid-shelf-view-model')?.classList.remove('nyts-extracted');
+            }
+            scheduleProcess();
+        });
+        document.addEventListener('yt-navigate-start', beginNavigation);
+        document.addEventListener('yt-navigate-finish', finishNavigation);
+        document.addEventListener('yt-page-data-updated', scheduleProcess);
+        window.addEventListener('popstate', () => {
+            if (!navigating) beginNavigation();
+            finishNavigation();
+        });
+        window.addEventListener('pageshow', finishNavigation);
+        // Fallback for late channel avatars and missed route events; idle off search pages.
+        setInterval(() => { if (active || isSearch()) scheduleProcess(); }, FALLBACK_MS);
+        tick();
+    }
+
+    if (document.body) boot();
+    else document.addEventListener('DOMContentLoaded', boot, { once: true });
+})();

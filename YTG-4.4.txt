@@ -1,0 +1,254 @@
+// ==UserScript==
+// @name         YTG
+// @namespace    http://tampermonkey.net/
+// @version      4.4
+// @description  Compact YouTube grid with separated channel and view/date metadata
+// @author       You
+// @match        https://www.youtube.com/*
+// @exclude      https://www.youtube.com/results*
+// @grant        GM_addStyle
+// @run-at       document-start
+// ==/UserScript==
+
+(function () {
+    'use strict';
+
+    // Every rule below is scoped to home + subscriptions via this one selector,
+    // instead of writing each rule out twice.
+    const P = 'ytd-browse:is([page-subtype="home"],[page-subtype="subscriptions"])';
+
+    const css = `
+
+        /* =========================================================
+           HIDE & COLLAPSE (everywhere except channel pages)
+           ========================================================= */
+
+        ytd-browse:not([page-subtype="channels"]) :is(
+            ytd-rich-section-renderer,
+            ytd-reel-shelf-renderer,
+            [is-shorts],
+            ytd-rich-shelf-renderer[is-shorts],
+            ytd-post-renderer,
+            ytd-backstage-post-thread-renderer,
+            ytd-recognition-shelf-renderer,
+            ytd-merch-shelf-renderer,
+            ytd-brand-video-shelf-renderer,
+            ytd-brand-video-singleton-renderer,
+            ytd-horizontal-card-list-renderer,
+            ytd-shelf-renderer,
+            ytd-radio-renderer,
+            ytd-channel-featured-content-renderer
+        ),
+        ytd-browse:not([page-subtype="channels"]) ytd-rich-item-renderer:has([overlay-style="SHORTS"]),
+        ytd-guide-entry-renderer:has(a[title="Shorts"]),
+        ytd-mini-guide-entry-renderer:has(a[title="Shorts"]) {
+            display: none !important;
+        }
+
+
+        /* =========================================================
+           GRID LAYOUT
+           ========================================================= */
+
+        ${P} ytd-rich-grid-row,
+        ${P} ytd-rich-grid-row #contents {
+            display: contents !important;
+        }
+
+        ${P} div#contents.ytd-rich-grid-renderer {
+            display: grid !important;
+            grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)) !important;
+            gap: 12px !important;
+            padding: 16px !important;
+        }
+
+        ${P} :is(ytd-rich-item-renderer, ytd-rich-grid-media, #dismissible.ytd-rich-grid-media) {
+            width: 100% !important;
+            min-width: 0 !important;
+            max-width: 100% !important;
+            margin: 0 !important;
+        }
+
+
+        /* =========================================================
+           THUMBNAILS
+           ========================================================= */
+
+        ${P} :is(#thumbnail.ytd-rich-grid-media, ytd-thumbnail, ytd-thumbnail #thumbnail, ytd-thumbnail yt-image, yt-image, yt-image img) {
+            border-radius: 0 !important;
+        }
+
+        ${P} #thumbnail.ytd-rich-grid-media {
+            width: 100% !important;
+            height: auto !important;
+            aspect-ratio: 16 / 9 !important;
+        }
+
+        ${P} :is(yt-image, yt-image img) {
+            width: 100% !important;
+            height: auto !important;
+            aspect-ratio: 16 / 9 !important;
+            object-fit: cover !important;
+        }
+
+
+        /* =========================================================
+           VIDEO TITLE
+           ========================================================= */
+
+        ${P} :is(#video-title.ytd-rich-grid-media, #video-title-link yt-formatted-string, yt-formatted-string#video-title) {
+            font-size: 14px !important;
+            line-height: 1.4em !important;
+            max-height: 4.2em !important;
+            -webkit-line-clamp: 3 !important;
+            display: -webkit-box !important;
+            -webkit-box-orient: vertical !important;
+            overflow: hidden !important;
+            white-space: normal !important;
+            text-overflow: ellipsis !important;
+            min-width: 0 !important;
+            max-width: 100% !important;
+        }
+
+        ${P} :is(#video-title-link.ytd-rich-grid-media, h3.ytd-rich-grid-media) {
+            max-height: none !important;
+            -webkit-line-clamp: unset !important;
+            min-width: 0 !important;
+            max-width: 100% !important;
+        }
+
+
+        /* =========================================================
+           OLD UI SAFETY (legacy ytd-video-meta-block markup)
+           ========================================================= */
+
+        ${P} :is(#channel-name, #metadata-line, ytd-channel-name #text, #metadata-line span) {
+            font-size: 13px !important;
+        }
+
+
+        /* =========================================================
+           CURRENT YOUTUBE UI
+           ytd-rich-item-renderer > yt-lockup-view-model
+             > yt-content-metadata-view-model > metadata row
+               > channel span, views span, date span
+
+           Force ONLY the metadata row to wrap, with the first span
+           (channel name) taking the whole first line.
+           ========================================================= */
+
+        ${P} ytd-rich-item-renderer yt-lockup-view-model yt-content-metadata-view-model
+            :is(.yt-content-metadata-view-model__metadata-row, .ytContentMetadataViewModelMetadataRow) {
+            display: flex !important;
+            flex-direction: row !important;
+            flex-wrap: wrap !important;
+            align-items: center !important;
+            align-content: flex-start !important;
+            width: 100% !important;
+            min-width: 0 !important;
+            max-width: 100% !important;
+            height: auto !important;
+            min-height: 0 !important;
+            overflow: visible !important;
+            line-height: normal !important;
+        }
+
+        /* Channel name: first metadata span occupies the entire first row */
+        ${P} ytd-rich-item-renderer yt-lockup-view-model yt-content-metadata-view-model
+            :is(.yt-content-metadata-view-model__metadata-row, .ytContentMetadataViewModelMetadataRow)
+            :is(.yt-content-metadata-view-model__metadata-text, .ytContentMetadataViewModelMetadataText):first-of-type {
+            flex: 0 0 100% !important;
+            width: 100% !important;
+            min-width: 0 !important;
+            max-width: 100% !important;
+            display: block !important;
+            margin: 0 0 2px 0 !important;
+            padding: 0 !important;
+            overflow: hidden !important;
+            white-space: nowrap !important;
+            text-overflow: ellipsis !important;
+            font-size: 13px !important;
+            line-height: 1.3em !important;
+        }
+
+        ${P} ytd-rich-item-renderer yt-lockup-view-model yt-content-metadata-view-model
+            :is(.yt-content-metadata-view-model__metadata-row, .ytContentMetadataViewModelMetadataRow)
+            :is(.yt-content-metadata-view-model__metadata-text, .ytContentMetadataViewModelMetadataText):first-of-type a {
+            display: block !important;
+            width: 100% !important;
+            min-width: 0 !important;
+            max-width: 100% !important;
+            overflow: hidden !important;
+            white-space: nowrap !important;
+            text-overflow: ellipsis !important;
+        }
+
+        /* Views / date: everything after the first span stays on line 2 */
+        ${P} ytd-rich-item-renderer yt-lockup-view-model yt-content-metadata-view-model
+            :is(.yt-content-metadata-view-model__metadata-row, .ytContentMetadataViewModelMetadataRow)
+            :is(.yt-content-metadata-view-model__metadata-text, .ytContentMetadataViewModelMetadataText):not(:first-of-type) {
+            flex: 0 0 auto !important;
+            min-width: 0 !important;
+            white-space: nowrap !important;
+            overflow: hidden !important;
+            text-overflow: ellipsis !important;
+            font-size: 13px !important;
+            line-height: 1.3em !important;
+        }
+
+        /* Separator dot */
+        ${P} ytd-rich-item-renderer yt-lockup-view-model yt-content-metadata-view-model
+            :is(.yt-content-metadata-view-model__metadata-row, .ytContentMetadataViewModelMetadataRow)
+            :is(.yt-content-metadata-view-model__delimiter, .ytContentMetadataViewModelDelimiter) {
+            flex: 0 0 auto !important;
+            font-size: 13px !important;
+            line-height: 1.3em !important;
+        }
+
+        /* Containers: prevent imposed min-widths from defeating wrapping */
+        ${P} ytd-rich-item-renderer yt-lockup-view-model
+            :is(.yt-lockup-metadata-view-model__text-container, .ytLockupMetadataViewModelTextContainer,
+                .yt-lockup-metadata-view-model__metadata, .ytLockupMetadataViewModelMetadata) {
+            min-width: 0 !important;
+            max-width: 100% !important;
+            width: 100% !important;
+        }
+
+        ${P} ytd-rich-item-renderer yt-lockup-view-model {
+            min-width: 0 !important;
+            max-width: 100% !important;
+        }
+
+
+        /* =========================================================
+           AVATAR
+           ========================================================= */
+
+        ${P} #avatar-link yt-img-shadow {
+            width: 24px !important;
+            height: 24px !important;
+        }
+
+
+        /* =========================================================
+           DETAILS / META WIDTH
+           ========================================================= */
+
+        ${P} #details.ytd-rich-grid-media {
+            padding-top: 8px !important;
+            min-width: 0 !important;
+            max-width: 100% !important;
+            width: 100% !important;
+        }
+
+        ${P} #meta.ytd-rich-grid-media {
+            min-width: 0 !important;
+            max-width: 100% !important;
+            width: 100% !important;
+            overflow: hidden !important;
+        }
+
+    `;
+
+    GM_addStyle(css);
+})();
